@@ -95,3 +95,26 @@ do not replace successful RPCSEC_GSS integration against a server and KDC.
 TLS reference changes are reviewed but not exercised at runtime because TLS is
 disabled. RDMA remains disabled. The native runner limits each fixture to 30
 seconds so lock regressions fail instead of hanging CI.
+
+## Further upstream PR review (2026-11-03)
+
+- [#427](https://github.com/nfs-ganesha/ntirpc/pull/427), reviewed and backported
+  at `c35afae85c5d6148b5d9048516a3c322d3d3d3fb`: install TCP transport callbacks
+  before the accept path can reject and destroy a transport. Guard missing
+  callback tables and optional destroy/unref callbacks during release and
+  destruction. This composes with the #421 lookup locking/reference changes
+  and the existing transport and event-channel backports above.
+  `tests/native_tcp_teardown.c` exercises the actual TCP implementation with
+  controlled lookup, accept, event, and scheduling boundaries. It covers NULL
+  callback tables, empty callback tables, failed socket/network-information
+  initialization, rejected accepted transports, inherited user cleanup callbacks,
+  descriptor closure, and once-only destruction. Before the backport, each of
+  the four failure scenarios crashes; after it, all scenarios pass.
+
+  **Scope limitation:** the PR description also claims stale-transport cleanup
+  using `svc_xprt_clear()`, but that change is absent from the reviewed diff.
+  The two `makefd_xprt()` initialization failures still leave a table reference
+  and no subtype destructor. NULL guards prevent the teardown crash; they do
+  not reclaim those allocations or remove stale entries. The regression fixture
+  explicitly frees its mock-owned partial transport rather than claiming that
+  the backport fixes this separate cleanup problem.
