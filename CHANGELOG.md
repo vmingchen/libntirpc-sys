@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.5
+
+- Backport ntirpc PR #427: install TCP transport callbacks before rejection
+  teardown and guard missing callbacks on partially initialized transports.
+  Add native regressions for failed initialization, accepted-transport teardown,
+  and once-only destruction. The upstream patch does not include the stale
+  transport cleanup claimed in its description; see `vendor/PATCHES.md`.
+- Review ntirpc PR #428's RDMA reference-count fix separately and defer adoption
+  pending RDMA hardware validation. RDMA remains disabled.
+
 ## 0.3.4
 
 - Add reusable `client::Client` configuration and a safe `RpcCodec` trait, with
