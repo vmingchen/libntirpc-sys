@@ -118,3 +118,17 @@ seconds so lock regressions fail instead of hanging CI.
   not reclaim those allocations or remove stale entries. The regression fixture
   explicitly frees its mock-owned partial transport rather than claiming that
   the backport fixes this separate cleanup problem.
+
+- [#428](https://github.com/nfs-ganesha/ntirpc/pull/428), reviewed at
+  `accb0ed7b32968f82242578ce76eae593066f419`: **deferred, not applied**.
+  The proposed lock placement addresses a real race: a final protection-domain
+  decrement can reach zero while the domain remains discoverable in the shared
+  list, allowing another transport to increment its reference count before it
+  is removed and freed. Holding the list lock across decrement and removal
+  serializes that operation with `rpc_rdma_pd_by_verbs()` lookup/reference
+  acquisition. Destruction remains outside the lock, and both decrement outcomes
+  unlock. This does not establish safety for concurrent operations on the same
+  transport; the existing transport-lifetime assumptions still apply.
+  RDMA is disabled by `build.rs`, and the review environment has no RDMA devices.
+  Adoption requires an RDMA-enabled build and hardware validation of concurrent
+  protection-domain acquisition/release and repeated transport destruction.
