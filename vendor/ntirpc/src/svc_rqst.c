@@ -1222,35 +1222,63 @@ static void clear_requests(struct rpc_dplx_rec *rec) {
 		.tv_sec = 0,
 		.tv_nsec = 0,
 	};
-
-	while (atomic_postset_uint16_t_bits(&rec->xprt.xp_flags,
-			SVC_XPRT_FLAG_IOQ_WRITING)
-	       & SVC_XPRT_FLAG_IOQ_WRITING) {
-		nanosleep(&ts, NULL);
-		XPRT_UNIQUE_AUTO_TRACEPOINT(&rec->xprt, ioq_clearing, TRACE_INFO,
-			"xprt is being transmitted by another thread, can't clear");
-	}
-
 	int release_count = 0;
-	mutex_lock(&rec->writeq.qmutex);
-	have = TAILQ_FIRST(&rec->writeq.qh);
-	while(have != NULL) {
-		xioq = _IOQ(have);
-		while (atomic_postset_uint16_t_bits(&(xioq->ioq_s.qflags),
-						    IOQ_FLAG_WORKING)
-		       & IOQ_FLAG_WORKING) {
+	bool retry;
+
+	do {
+		retry = false;
+
+		while (atomic_postset_uint16_t_bits(&rec->xprt.xp_flags,
+				SVC_XPRT_FLAG_IOQ_WRITING)
+		       & SVC_XPRT_FLAG_IOQ_WRITING) {
 			nanosleep(&ts, NULL);
-			/* We can't clear request when it is in work pool */
+			XPRT_UNIQUE_AUTO_TRACEPOINT(&rec->xprt, ioq_clearing,
+				TRACE_INFO, "xprt is being transmitted by "
+				"another thread, can't clear");
 		}
 
-		release_count++;
-		TAILQ_REMOVE(&rec->writeq.qh, have, q);
-		XDR_DESTROY(xioq->xdrs);
+		mutex_lock(&rec->writeq.qmutex);
 		have = TAILQ_FIRST(&rec->writeq.qh);
-	}
-	mutex_unlock(&rec->writeq.qmutex);
+		while (have != NULL) {
+			xioq = _IOQ(have);
+			if (atomic_postset_uint16_t_bits(&xioq->ioq_s.qflags,
+							 IOQ_FLAG_WORKING)
+			    & IOQ_FLAG_WORKING) {
+				/*
+				 * ioq_wpe is queued in (or running on) the
+				 * work pool.  Do not hold writeq.qmutex while
+				 * waiting: svc_ioq_write() needs it to clear
+				 * WORKING.  Cancel work that has not started;
+				 * otherwise wait for the callback to finish.
+				 */
+				mutex_unlock(&rec->writeq.qmutex);
+				atomic_clear_uint16_t_bits(&rec->xprt.xp_flags,
+							   SVC_XPRT_FLAG_IOQ_WRITING);
+				if (work_pool_cancel(&svc_work_pool,
+						     &xioq->ioq_wpe)) {
+					atomic_clear_uint16_t_bits(
+						&xioq->ioq_s.qflags,
+						IOQ_FLAG_WORKING);
+				} else {
+					nanosleep(&ts, NULL);
+				}
+				retry = true;
+				break;
+			}
 
-	for(int i = 0; i < release_count; i++) {
+			release_count++;
+			TAILQ_REMOVE(&rec->writeq.qh, have, q);
+			XDR_DESTROY(xioq->xdrs);
+			have = TAILQ_FIRST(&rec->writeq.qh);
+		}
+		if (!retry) {
+			mutex_unlock(&rec->writeq.qmutex);
+			atomic_clear_uint16_t_bits(&rec->xprt.xp_flags,
+						   SVC_XPRT_FLAG_IOQ_WRITING);
+		}
+	} while (retry);
+
+	for (int i = 0; i < release_count; i++) {
 		SVC_RELEASE(&rec->xprt, SVC_RELEASE_FLAG_NONE);
 	}
 }

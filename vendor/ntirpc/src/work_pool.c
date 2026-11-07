@@ -310,14 +310,16 @@ work_pool_spawn(struct work_pool *pool)
 int
 work_pool_submit(struct work_pool *pool, struct work_pool_entry *work)
 {
-	int rc = 0;
-
-	if (unlikely(!pool->params.thrd_max)) {
-		/* queue is draining */
-		return (0);
-	}
+	if (unlikely(!pool->params.thrd_max))
+		return (-ESHUTDOWN);
 
 	pthread_mutex_lock(&pool->pqh.qmutex);
+	if (unlikely(!pool->params.thrd_max)) {
+		/* queue is draining; recheck under the queue lock */
+		pthread_mutex_unlock(&pool->pqh.qmutex);
+		return (-ESHUTDOWN);
+	}
+
 	/*
 	 * Insert in work queue so that running thread can
 	 * pickup without scheduling.
@@ -334,7 +336,43 @@ work_pool_submit(struct work_pool *pool, struct work_pool_entry *work)
 		assert(pool->pqh.qcount == 0);
 	}
 	pthread_mutex_unlock(&pool->pqh.qmutex);
-	return rc;
+	return (0);
+}
+
+/*
+ * Remove a still-queued entry before a worker has claimed it.
+ * Returns true if cancelled; false if already running / not queued
+ * (caller must wait for completion).
+ */
+bool
+work_pool_cancel(struct work_pool *pool, struct work_pool_entry *work)
+{
+	struct poolq_entry *have;
+	bool cancelled = false;
+
+	/*
+	 * thrd_max drops to zero at shutdown, after which pqh may be
+	 * destroyed.  There is no safe queue to inspect then.
+	 */
+	if (unlikely(!pool->params.thrd_max))
+		return (false);
+
+	pthread_mutex_lock(&pool->pqh.qmutex);
+	if (unlikely(!pool->params.thrd_max)) {
+		pthread_mutex_unlock(&pool->pqh.qmutex);
+		return (false);
+	}
+	TAILQ_FOREACH(have, &pool->pqh.qh, q) {
+		if (have == &work->pqe) {
+			TAILQ_REMOVE(&pool->pqh.qh, have, q);
+			work->fun = NULL;
+			work->wpt = NULL;
+			cancelled = true;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&pool->pqh.qmutex);
+	return (cancelled);
 }
 
 int

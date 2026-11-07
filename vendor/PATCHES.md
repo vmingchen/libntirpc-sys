@@ -132,3 +132,40 @@ seconds so lock regressions fail instead of hanging CI.
   RDMA is disabled by `build.rs`, and the review environment has no RDMA devices.
   Adoption requires an RDMA-enabled build and hardware validation of concurrent
   protection-domain acquisition/release and repeated transport destruction.
+
+## Further upstream PR review (2026-11-07)
+
+- [#429](https://github.com/nfs-ganesha/ntirpc/pull/429), reviewed at
+  `dc99703f3a0b0a97ebcdedb125ec8cc46f156959`: **applied with corrections**.
+  `svc_ioq_write_submit()` makes a queued `ioq_wpe` visible on `writeq` before
+  setting `IOQ_FLAG_WORKING`, so `clear_requests()` can free the `xdr_ioq`
+  while its work-pool callback is still pending. The fix marks the entry and
+  installs the callback while holding `writeq.qmutex`, before insertion.
+  `clear_requests()` must not wait for `WORKING` while holding that mutex, or
+  the callback cannot acquire it to finish. A still-queued work entry is
+  cancelled during teardown; an already-running entry is awaited.
+
+  The reviewed diff alone is not sufficient:
+
+  * It only marks the entry when it submits a work item. An active writer can
+    still drain and free an entry that another thread also submitted, and the
+    queued callback then uses the freed `xdr_ioq`. The backport gives
+    `svc_ioq_write()` the xioq whose callback it is running, stops at entries
+    owned by a different work item, and does not submit a second work item
+    while `SVC_XPRT_FLAG_IOQ_WRITING` is set. The writer clears that flag under
+    `writeq.qmutex` after confirming the queue is empty, so a concurrent
+    submit either takes ownership or leaves its entry for the active writer.
+  * `WORKING` must only be cleared for the xioq actually owned by the running
+    callback. Clearing every queued entry on an early-destroyed return, or
+    clearing after re-arming an `EWOULDBLOCK` send event, can discard the mark
+    for a newly queued retry task. The backport clears ownership before the
+    re-arm and only for the callback's own xioq.
+  * `work_pool_submit()` now reports failure while the pool is draining, under
+    the pool mutex, instead of returning success after dropping the entry and
+    leaving `WORKING` set forever.
+
+  `tests/native_ioq_teardown.c` runs the real submit, teardown, and work-pool
+  cancellation paths with a pool that has no workers. Before the fix it aborts
+  because the submitted xioq is not marked while queued; it also verifies that
+  an active writer does not trigger a second submission. After the fix the
+  queued callback is cancelled and both the work queue and `writeq` are empty.

@@ -322,7 +322,8 @@ again:
 	return error;
 }
 
-void svc_ioq_write(SVCXPRT *xprt)
+static void
+svc_ioq_write_owned(SVCXPRT *xprt, struct xdr_ioq *owner)
 {
 	struct rpc_dplx_rec *rec = REC_XPRT(xprt);
 	struct xdr_ioq *xioq;
@@ -332,11 +333,22 @@ void svc_ioq_write(SVCXPRT *xprt)
 		.tv_sec = 0,
 		.tv_nsec = 0,
 	};
+
 	while (atomic_postset_uint16_t_bits(&xprt->xp_flags,
 				SVC_XPRT_FLAG_IOQ_WRITING)
 		       & SVC_XPRT_FLAG_IOQ_WRITING) {
 			nanosleep(&ts, NULL);
 			if (xprt->xp_flags & SVC_XPRT_FLAG_DESTROYED) {
+				/*
+				 * We never took IOQ_WRITING, so we will not
+				 * reach the normal clearing of WORKING below.
+				 * Release only the xioq whose callback we are
+				 * running; other queued work owns its entries.
+				 */
+				if (owner)
+					atomic_clear_uint16_t_bits(
+						&owner->ioq_s.qflags,
+						IOQ_FLAG_WORKING);
 				XPRT_UNIQUE_AUTO_TRACEPOINT(xprt, ioq_working, TRACE_INFO,
 					"xprt is being cleared, no need for transmit");
 				return;
@@ -346,24 +358,48 @@ void svc_ioq_write(SVCXPRT *xprt)
 
 	}
 
-	mutex_lock(&rec->writeq.qmutex);
-	XPRT_UNIQUE_AUTO_TRACEPOINT(xprt, mutex_lock, TRACE_DEBUG,
-		"Locked mutex");
-
-	/* Process the xioq from the head of the xprt queue */
-	have = TAILQ_FIRST(&rec->writeq.qh);
-
-	XPRT_UNIQUE_AUTO_TRACEPOINT(xprt, mutex_unlock, TRACE_DEBUG,
-		"Unlocking mutex");
-	mutex_unlock(&rec->writeq.qmutex);
-
-	while (have != NULL) {
+	for (;;) {
 		int rc = 0;
+		bool has_blocked;
 
+		mutex_lock(&rec->writeq.qmutex);
+		XPRT_UNIQUE_AUTO_TRACEPOINT(xprt, mutex_lock,
+			TRACE_DEBUG, "Locked mutex");
+
+		/* Process the xioq from the head of the xprt queue */
+		have = TAILQ_FIRST(&rec->writeq.qh);
+		if (have == NULL) {
+			/* No work is left.  Clear under writeq.qmutex so a
+			 * concurrent submit either sees the flag or leaves
+			 * an entry for us to process.
+			 */
+			atomic_postclear_uint16_t_bits(&xprt->xp_flags,
+						      SVC_XPRT_FLAG_IOQ_WRITING);
+			mutex_unlock(&rec->writeq.qmutex);
+			break;
+		}
 		xioq = _IOQ(have);
+		if (xioq != owner &&
+		    (atomic_fetch_uint16_t(&xioq->ioq_s.qflags) &
+		     IOQ_FLAG_WORKING)) {
+			/* Another work item owns this entry (or a later one).
+			 * Leave the queue for it instead of freeing its xioq
+			 * from under it.
+			 */
+			XPRT_UNIQUE_AUTO_TRACEPOINT(xprt, mutex_unlock,
+				TRACE_DEBUG, "Entry is owned by another task");
+			atomic_postclear_uint16_t_bits(&xprt->xp_flags,
+						      SVC_XPRT_FLAG_IOQ_WRITING);
+			mutex_unlock(&rec->writeq.qmutex);
+			break;
+		}
 
 		/* Save has blocked before state */
-		bool has_blocked = xioq->has_blocked;
+		has_blocked = xioq->has_blocked;
+
+		XPRT_UNIQUE_AUTO_TRACEPOINT(xprt, mutex_unlock, TRACE_DEBUG,
+			"Unlocking mutex");
+		mutex_unlock(&rec->writeq.qmutex);
 
 		/* do i/o unlocked */
 		if (svc_work_pool.params.thrd_max
@@ -385,6 +421,12 @@ void svc_ioq_write(SVCXPRT *xprt)
 			destroy_xprt = true;
 			XPRT_AUTO_TRACEPOINT(xprt, destroy_xprt,
 				TRACE_INFO, "IO failed, destroy xprt.");
+			if (xioq == owner)
+				atomic_clear_uint16_t_bits(
+					&xioq->ioq_s.qflags,
+					IOQ_FLAG_WORKING);
+			atomic_postclear_uint16_t_bits(&xprt->xp_flags,
+						      SVC_XPRT_FLAG_IOQ_WRITING);
 			mutex_unlock(&rec->writeq.qmutex);
 			break;
 		} else if (rc == EWOULDBLOCK){
@@ -397,10 +439,22 @@ void svc_ioq_write(SVCXPRT *xprt)
 				xprt, write_would_block,
 				TRACE_DEBUG, "Write got EWOULDBLOCK.");
 
+			/*
+			 * Clear our ownership before rearming.  The send
+			 * event may immediately mark this xioq WORKING
+			 * again and submit a retry task.
+			 */
+			if (xioq == owner)
+				atomic_clear_uint16_t_bits(
+					&xioq->ioq_s.qflags,
+					IOQ_FLAG_WORKING);
+
 			svc_rqst_evchan_write(xprt, xioq, has_blocked);
 
 			XPRT_UNIQUE_AUTO_TRACEPOINT(xprt, mutex_unlock,
 				TRACE_DEBUG, "Unlocking mutex");
+			atomic_postclear_uint16_t_bits(&xprt->xp_flags,
+						      SVC_XPRT_FLAG_IOQ_WRITING);
 			mutex_unlock(&rec->writeq.qmutex);
 			break;
 		} else {
@@ -430,9 +484,9 @@ void svc_ioq_write(SVCXPRT *xprt)
 
 		/* Dequeue the completed request */
 		TAILQ_REMOVE(&rec->writeq.qh, have, q);
-
-		/* Fetch the next request */
-		have = TAILQ_FIRST(&rec->writeq.qh);
+		if (xioq == owner)
+			atomic_clear_uint16_t_bits(&xioq->ioq_s.qflags,
+						   IOQ_FLAG_WORKING);
 		mutex_unlock(&rec->writeq.qmutex);
 
 		__warnx(TIRPC_DEBUG_FLAG_SVC_VC,
@@ -441,12 +495,15 @@ void svc_ioq_write(SVCXPRT *xprt)
 		SVC_RELEASE(xprt, SVC_RELEASE_FLAG_NONE);
 		XDR_DESTROY(xioq->xdrs);
 	}
-	atomic_postclear_uint16_t_bits(&xprt->xp_flags,
-				SVC_XPRT_FLAG_IOQ_WRITING);
 
 	if (destroy_xprt) {
 		SVC_DESTROY(xprt);
 	}
+}
+
+void svc_ioq_write(SVCXPRT *xprt)
+{
+	svc_ioq_write_owned(xprt, NULL);
 }
 
 static void
@@ -454,11 +511,13 @@ svc_ioq_write_callback(struct work_pool_entry *wpe)
 {
 	struct xdr_ioq *xioq = opr_containerof(wpe, struct xdr_ioq, ioq_wpe);
 
-	svc_ioq_write(xioq->xdrs[0].x_lib[1]);
+	svc_ioq_write_owned(xioq->xdrs[0].x_lib[1], xioq);
 }
 
 
-static bool add_ioq_to_write_queue(SVCXPRT *xprt, struct xdr_ioq *xioq) {
+static bool add_ioq_to_write_queue(SVCXPRT *xprt, struct xdr_ioq *xioq,
+				   bool defer_to_worker)
+{
 	struct rpc_dplx_rec *rec = REC_XPRT(xprt);
 	bool need_processing;
 
@@ -474,7 +533,23 @@ static bool add_ioq_to_write_queue(SVCXPRT *xprt, struct xdr_ioq *xioq) {
 		return false;
 	}
 	SVC_REF(xprt, SVC_REF_FLAG_NONE);
-	need_processing = TAILQ_FIRST(&rec->writeq.qh) == NULL;
+	/*
+	 * Only take ownership when no writer is active.  An active writer
+	 * checks writeq under this same mutex before clearing IOQ_WRITING,
+	 * so it will process an entry appended here.  Submitting a second
+	 * work item for the same queue would let both free its entries.
+	 */
+	need_processing = TAILQ_FIRST(&rec->writeq.qh) == NULL
+		       && !(xprt->xp_flags & SVC_XPRT_FLAG_IOQ_WRITING);
+	/*
+	 * Mark before the xioq is visible on writeq.  clear_requests() must
+	 * not free an entry whose ioq_wpe is only queued on svc_work_pool
+	 * and has not entered svc_ioq_write() yet.
+	 */
+	if (defer_to_worker && need_processing) {
+		xioq->ioq_wpe.fun = svc_ioq_write_callback;
+		atomic_set_uint16_t_bits(&xioq->ioq_s.qflags, IOQ_FLAG_WORKING);
+	}
 	/* always queue output requests on the duplex record's writeq */
 	TAILQ_INSERT_TAIL(&rec->writeq.qh, &(xioq->ioq_s), q);
 
@@ -487,7 +562,7 @@ static bool add_ioq_to_write_queue(SVCXPRT *xprt, struct xdr_ioq *xioq) {
 void
 svc_ioq_write_now(SVCXPRT *xprt, struct xdr_ioq *xioq)
 {
-	const bool need_processing = add_ioq_to_write_queue(xprt, xioq);
+	const bool need_processing = add_ioq_to_write_queue(xprt, xioq, false);
 	if (need_processing) {
 		svc_ioq_write(xprt);
 	}
@@ -503,11 +578,20 @@ svc_ioq_write_now(SVCXPRT *xprt, struct xdr_ioq *xioq)
 void
 svc_ioq_write_submit(SVCXPRT *xprt, struct xdr_ioq *xioq)
 {
-	const bool need_processing = add_ioq_to_write_queue(xprt, xioq);
+	const bool need_processing = add_ioq_to_write_queue(xprt, xioq, true);
 
-	if (need_processing) {
-		/* Schedule work to process output for this duplex record. */
-		xioq->ioq_wpe.fun = svc_ioq_write_callback;
-		work_pool_submit(&svc_work_pool, &xioq->ioq_wpe);
+	if (!need_processing)
+		return;
+
+	/* Schedule work to process output for this duplex record. */
+	if (unlikely(work_pool_submit(&svc_work_pool, &xioq->ioq_wpe))) {
+		/*
+		 * The pool is shutting down and will not run the callback.
+		 * Drop ownership and process (or let teardown drain) the
+		 * queue synchronously.
+		 */
+		atomic_clear_uint16_t_bits(&xioq->ioq_s.qflags,
+					   IOQ_FLAG_WORKING);
+		svc_ioq_write(xprt);
 	}
 }
