@@ -340,15 +340,20 @@ work_pool_submit(struct work_pool *pool, struct work_pool_entry *work)
 }
 
 /*
- * Remove a still-queued entry before a worker has claimed it.
- * Returns true if cancelled; false if already running / not queued
- * (caller must wait for completion).
+ * Remove a still-queued entry before a worker has claimed it.  If requested,
+ * return the callback that would have run so its owner can perform callback-
+ * specific cleanup.  Returns true if cancelled; false if already running /
+ * not queued (caller must wait for completion).
  */
 bool
-work_pool_cancel(struct work_pool *pool, struct work_pool_entry *work)
+work_pool_cancel_with_fun(struct work_pool *pool, struct work_pool_entry *work,
+			  work_pool_fun_t *cancelled_fun)
 {
 	struct poolq_entry *have;
 	bool cancelled = false;
+
+	if (cancelled_fun)
+		*cancelled_fun = NULL;
 
 	/*
 	 * thrd_max drops to zero at shutdown, after which pqh may be
@@ -365,6 +370,8 @@ work_pool_cancel(struct work_pool *pool, struct work_pool_entry *work)
 	TAILQ_FOREACH(have, &pool->pqh.qh, q) {
 		if (have == &work->pqe) {
 			TAILQ_REMOVE(&pool->pqh.qh, have, q);
+			if (cancelled_fun)
+				*cancelled_fun = work->fun;
 			work->fun = NULL;
 			work->wpt = NULL;
 			cancelled = true;
@@ -373,6 +380,12 @@ work_pool_cancel(struct work_pool *pool, struct work_pool_entry *work)
 	}
 	pthread_mutex_unlock(&pool->pqh.qmutex);
 	return (cancelled);
+}
+
+bool
+work_pool_cancel(struct work_pool *pool, struct work_pool_entry *work)
+{
+	return work_pool_cancel_with_fun(pool, work, NULL);
 }
 
 int

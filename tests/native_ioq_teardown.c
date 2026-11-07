@@ -98,9 +98,43 @@ static void check_active_writer_does_not_double_submit(void)
 	rpc_dplx_rec_destroy(&rec);
 }
 
+static void check_cancelled_send_event_releases_reference(void)
+{
+	struct rpc_dplx_rec rec;
+	struct xdr_ioq *xioq;
+
+	reset_pool();
+	rpc_dplx_rec_init(&rec);
+	rec.xprt.xp_flags = SVC_XPRT_FLAG_READY;
+	rec.xprt.xp_fd = RPC_ANYFD;
+	rec.xprt.xp_fd_send = RPC_ANYFD;
+	xioq = new_ioq(&rec);
+
+	/* Model the state published by svc_rqst_epoll_event() after a blocked
+	 * output request becomes writable: the queue entry owns one reference,
+	 * and the pending send callback owns the event lookup reference.
+	 */
+	assert(add_ioq_to_write_queue(&rec.xprt, xioq, false));
+	SVC_REF(&rec.xprt, SVC_REF_FLAG_NONE);
+	xioq->rec = &rec;
+	xioq->ioq_wpe.fun = svc_rqst_xprt_task_send;
+	atomic_set_uint16_t_bits(&xioq->ioq_s.qflags, IOQ_FLAG_WORKING);
+	assert(work_pool_submit(&ioq_test_pool, &xioq->ioq_wpe) == 0);
+	assert(rec.xprt.xp_refcnt == 3);
+
+	clear_requests(&rec);
+	assert(TAILQ_EMPTY(&ioq_test_pool.pqh.qh));
+	assert(TAILQ_EMPTY(&rec.writeq.qh));
+	assert(rec.xprt.xp_refcnt == 1);
+
+	poolq_head_destroy(&ioq_test_pool.pqh);
+	rpc_dplx_rec_destroy(&rec);
+}
+
 int main(void)
 {
 	check_submit_owns_entry();
 	check_active_writer_does_not_double_submit();
+	check_cancelled_send_event_releases_reference();
 	return 0;
 }

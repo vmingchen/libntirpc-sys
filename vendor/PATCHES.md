@@ -163,9 +163,14 @@ seconds so lock regressions fail instead of hanging CI.
   * `work_pool_submit()` now reports failure while the pool is draining, under
     the pool mutex, instead of returning success after dropping the entry and
     leaving `WORKING` set forever.
+  * Cancelling a queued EPOLLOUT callback must release the transport reference
+    taken for that event. Cancellation returns the removed callback identity
+    while holding the pool mutex, allowing teardown to distinguish it from an
+    ordinary queued write without racing callback publication.
 
   `tests/native_ioq_teardown.c` runs the real submit, teardown, and work-pool
   cancellation paths with a pool that has no workers. Before the fix it aborts
   because the submitted xioq is not marked while queued; it also verifies that
-  an active writer does not trigger a second submission. After the fix the
-  queued callback is cancelled and both the work queue and `writeq` are empty.
+  an active writer does not trigger a second submission and that cancelling a
+  send-event callback drops its event reference. After the fix the queued
+  callback is cancelled and both the work queue and `writeq` are empty.

@@ -312,6 +312,7 @@ svc_rqst_lookup_chan(uint32_t chan_id)
 /* forward declaration in lieu of moving code {WAS} */
 static void svc_rqst_epoll_loop(struct work_pool_entry *wpe);
 static void svc_complete_task(struct svc_rqst_rec *sr_rec, bool finished);
+static void svc_rqst_xprt_task_send(struct work_pool_entry *wpe);
 
 int
 svc_rqst_expire_cmpf(const struct opr_rbtree_node *lhs,
@@ -1240,6 +1241,8 @@ static void clear_requests(struct rpc_dplx_rec *rec) {
 		mutex_lock(&rec->writeq.qmutex);
 		have = TAILQ_FIRST(&rec->writeq.qh);
 		while (have != NULL) {
+			work_pool_fun_t cancelled_fun = NULL;
+
 			xioq = _IOQ(have);
 			if (atomic_postset_uint16_t_bits(&xioq->ioq_s.qflags,
 							 IOQ_FLAG_WORKING)
@@ -1254,11 +1257,21 @@ static void clear_requests(struct rpc_dplx_rec *rec) {
 				mutex_unlock(&rec->writeq.qmutex);
 				atomic_clear_uint16_t_bits(&rec->xprt.xp_flags,
 							   SVC_XPRT_FLAG_IOQ_WRITING);
-				if (work_pool_cancel(&svc_work_pool,
-						     &xioq->ioq_wpe)) {
+				if (work_pool_cancel_with_fun(&svc_work_pool,
+							  &xioq->ioq_wpe,
+							  &cancelled_fun)) {
 					atomic_clear_uint16_t_bits(
 						&xioq->ioq_s.qflags,
 						IOQ_FLAG_WORKING);
+					/* An EPOLLOUT callback owns the reference
+					 * taken while handling the event.  Since it
+					 * will not run, transfer that release to
+					 * teardown.  Ordinary write callbacks own no
+					 * additional reference here.
+					 */
+					if (cancelled_fun ==
+					    svc_rqst_xprt_task_send)
+						release_count++;
 				} else {
 					nanosleep(&ts, NULL);
 				}

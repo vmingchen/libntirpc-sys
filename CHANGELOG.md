@@ -5,8 +5,8 @@
 - Fix a queued write work item being freed by transport teardown before its
   callback ran. Mark the entry while holding the write queue lock, cancel
   still-queued callbacks during teardown, and avoid submitting duplicate work
-  while another writer is active. Add a native regression with a starved work
-  pool.
+  while another writer is active. Release the event reference when teardown
+  cancels an EPOLLOUT callback. Add native regressions with a starved work pool.
 
 ## 0.3.5
 
