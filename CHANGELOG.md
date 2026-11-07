@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.6
 
 - Fix a queued write work item being freed by transport teardown before its
   callback ran. Mark the entry while holding the write queue lock, cancel
