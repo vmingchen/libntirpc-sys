@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.7
 
 - Backport ntirpc PR #431 and enforce a cumulative receive limit before
   allocating stream RPC fragments. Default to 4 MiB for vNFS replies and
