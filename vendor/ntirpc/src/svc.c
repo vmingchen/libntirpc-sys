@@ -92,7 +92,7 @@ int __svc_maxiov = IOV_MAX;
 #else
 int __svc_maxiov = PRESUMED_UIO_MAXIOV;
 #endif
-int __svc_maxrec = RPC_MAXDATA_LEGACY;
+int __svc_maxrec = SVC_VC_MAXREC_DEFAULT;
 
 struct svc_params __svc_params[1] = {
 	{

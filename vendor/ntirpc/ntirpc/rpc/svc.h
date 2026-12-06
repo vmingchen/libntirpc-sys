@@ -123,7 +123,7 @@ enum xprt_stat {
 /*
  * Operations for rpc_control().
  */
-#define RPC_SVC_CONNMAXREC_SET  0	/* set max rec size, enable nonblock */
+#define RPC_SVC_CONNMAXREC_SET  0	/* set default stream receive record limit */
 #define RPC_SVC_CONNMAXREC_GET  1
 #define RPC_SVC_XPRTS_GET       2
 #define RPC_SVC_XPRTS_SET       3

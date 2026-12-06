@@ -189,6 +189,12 @@ Cross compilation requires `CMAKE_TOOLCHAIN_FILE`, a target C compiler, target
 RCU packages (and Kerberos when enabled), and bindgen's target sysroot arguments
 via `BINDGEN_EXTRA_CLANG_ARGS`. Cross compilation has not yet been validated.
 
+Stream RPC receive records default to a 4 MiB limit across all fragments.
+The limit includes the RPC headers and excludes the record-marking headers.
+Native C callers can set a positive default before creating transports with
+`rpc_control(RPC_SVC_CONNMAXREC_SET, ...)` from `<rpc/rpc_com.h>`. A listener
+can set its own limit with `SVCSET_CONNMAXREC` before accepting connections.
+
 docs.rs uses checked-in declarations and skips the native build.
 
 ## Testing and ownership

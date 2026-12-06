@@ -178,6 +178,33 @@ static void check_valid_destroy(void)
 	assert(xprt.xp_refcnt == 0 && destroyed == 1);
 }
 
+static void check_record_limit(void)
+{
+	int limit = __svc_maxrec;
+	assert(limit == 4 * 1024 * 1024);
+
+	struct svc_vc_xprt xd = {.sx_dr.maxrec = limit};
+	assert(svc_vc_reserve_fragment(&xd, limit));
+	assert(!svc_vc_reserve_fragment(&xd, 1));
+	assert(xd.sx_record_bytes == (size_t)limit);
+
+	xd.sx_record_bytes = 0;
+	assert(!svc_vc_reserve_fragment(&xd, (size_t)limit + 1));
+	assert(xd.sx_record_bytes == 0);
+	assert(svc_vc_reserve_fragment(&xd, limit / 2));
+	assert(!svc_vc_reserve_fragment(&xd, limit / 2 + 1));
+	assert(svc_vc_reserve_fragment(&xd, limit / 2));
+	assert(xd.sx_record_bytes == (size_t)limit);
+
+	SVCXPRT *listener = &xd.sx_dr.xprt;
+	int configured = 1024 * 1024;
+	assert(svc_vc_rendezvous_control(listener, SVCSET_CONNMAXREC, &configured));
+	for (int invalid = -1; invalid <= 0; ++invalid)
+		assert(!svc_vc_rendezvous_control(listener, SVCSET_CONNMAXREC, &invalid));
+	assert(svc_vc_rendezvous_control(listener, SVCGET_CONNMAXREC, &limit));
+	assert(limit == configured);
+}
+
 int main(int argc, char **argv)
 {
 	if (argc == 1 || !strcmp(argv[1], "guards"))
@@ -190,5 +217,7 @@ int main(int argc, char **argv)
 		check_accept_teardown();
 	if (argc == 1 || !strcmp(argv[1], "valid"))
 		check_valid_destroy();
+	if (argc == 1 || !strcmp(argv[1], "record-limit"))
+		check_record_limit();
 	return 0;
 }

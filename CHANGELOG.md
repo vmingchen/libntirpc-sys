@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Backport ntirpc PR #431 and enforce a cumulative receive limit before
+  allocating stream RPC fragments. Default to 4 MiB for vNFS replies and
+  retain positive per-listener and process-wide limits.
+
 ## 0.3.6
 
 - Fix a queued write work item being freed by transport teardown before its

@@ -174,3 +174,14 @@ seconds so lock regressions fail instead of hanging CI.
   an active writer does not trigger a second submission and that cancelling a
   send-event callback drops its event reference. After the fix the queued
   callback is cancelled and both the work queue and `writeq` are empty.
+
+## Stream RPC receive record limit
+
+- [#431](https://github.com/nfs-ganesha/ntirpc/pull/431), backported from
+  `d8fe3b9ecd0edbc0ee88527eebf4899405720038`: check the record budget before
+  allocating each fragment. Track the cumulative fragment bytes and reset
+  the budget when a complete record leaves the receive queue. The 4 MiB
+  default covers the vNFS session reply budget, including RPC headers. The
+  same code receives stream RPC calls and replies. Both record-limit
+  controls require positive values. `tests/native_tcp_teardown.c` checks
+  the default, single and cumulative boundaries, and listener configuration.

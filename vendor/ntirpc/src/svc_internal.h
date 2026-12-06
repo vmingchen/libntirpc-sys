@@ -35,6 +35,9 @@
 
 #include "rpc_dplx_internal.h"
 
+/* The vNFS session budget includes RPC headers but excludes framing. */
+#define SVC_VC_MAXREC_DEFAULT (4 * 1024 * 1024)
+
 extern int __svc_maxiov;
 extern int __svc_maxrec;
 
@@ -127,6 +130,7 @@ struct svc_dg_xprt {
 struct svc_vc_xprt {
 	struct rpc_dplx_rec sx_dr;	/* SVCXPRT indexed by fd */
 	int32_t sx_fbtbc;		/* fragment bytes to be consumed */
+	size_t sx_record_bytes;		/* bytes committed to the current record */
 };
 #define VC_DR(p) (opr_containerof((p), struct svc_vc_xprt, sx_dr))
 

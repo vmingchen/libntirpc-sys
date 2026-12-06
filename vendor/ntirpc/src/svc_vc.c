@@ -771,9 +771,14 @@ svc_vc_rendezvous_control(SVCXPRT *xprt, const u_int rq, void *in)
 	case SVCGET_CONNMAXREC:
 		*(int *)in = xd->sx_dr.maxrec;
 		break;
-	case SVCSET_CONNMAXREC:
-		xd->sx_dr.maxrec = *(int *)in;
+	case SVCSET_CONNMAXREC: {
+		int limit = *(int *)in;
+
+		if (limit <= 0)
+			return (FALSE);
+		xd->sx_dr.maxrec = limit;
 		break;
+	}
 	case SVCGET_XP_UNREF_USER_DATA:
 		mutex_lock(&ops_lock);
 		*(svc_xprt_void_fun_t *) in = xprt->xp_ops->xp_unref_user_data;
@@ -1190,6 +1195,18 @@ static enum haproxy_ret_code handle_haproxy_header(SVCXPRT *xprt)
 	return handle_haproxy_header_cmd_v2_proxy(xprt, &s);
 }
 
+/* Reserve the full fragment before allocating it, even if reads are partial. */
+static bool
+svc_vc_reserve_fragment(struct svc_vc_xprt *xd, size_t size)
+{
+	size_t limit = xd->sx_dr.maxrec;
+
+	if (xd->sx_record_bytes > limit || size > limit - xd->sx_record_bytes)
+		return false;
+	xd->sx_record_bytes += size;
+	return true;
+}
+
 static enum xprt_stat
 svc_vc_recv(SVCXPRT *xprt)
 {
@@ -1350,6 +1367,15 @@ again:
 			return SVC_STAT(xprt);
 		}
 
+		if (unlikely(!svc_vc_reserve_fragment(xd, xd->sx_fbtbc))) {
+			__warnx(TIRPC_DEBUG_FLAG_ERROR,
+				"%s: %p fd %d receive record exceeds %zu bytes - clientip: %s:%u",
+				__func__, xprt, xprt->xp_fd, xd->sx_dr.maxrec,
+				xprt->xp_clnt_addr, xprt->xp_clnt_port);
+			SVC_DESTROY(xprt);
+			return SVC_STAT(xprt);
+		}
+
 		/* one buffer per fragment */
 		uv = xdr_ioq_uv_create(xd->sx_fbtbc, flags);
 		(xioq->ioq_uv.uvqh.qcount)++;
@@ -1441,7 +1467,8 @@ again:
 		return SVC_STAT(xprt);
 	}
 
-	/* finished a request */
+	/* Release the record budget before rearming receive events. */
+	xd->sx_record_bytes = 0;
 	(rec->ioq.ioq_uv.uvqh.qcount)--;
 	TAILQ_REMOVE(&rec->ioq.ioq_uv.uvqh.qh, &xioq->ioq_s, q);
 	xdr_ioq_reset(xioq, 0);
