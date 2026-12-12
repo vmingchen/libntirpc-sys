@@ -45,6 +45,7 @@
 #include <sys/cdefs.h>
 #include <misc/stdio.h>
 #include <stdbool.h>
+#include <string.h>
 #if !defined(_WIN32)
 #include <netinet/in.h>
 #endif
@@ -417,13 +418,14 @@ struct xdr_discrim {
 static inline int32_t *
 xdr_inline_decode(XDR *xdrs, size_t count)
 {
-	int32_t *buf = (int32_t *)xdrs->x_data;
-	uint8_t *future = xdrs->x_data + count;
+	uintptr_t data = (uintptr_t)xdrs->x_data;
+	uintptr_t tail = (uintptr_t)xdrs->x_v.vio_tail;
 
-	/* re-consuming bytes in a stream
-	 * (after SETPOS/rewind) */
-	if (future <= xdrs->x_v.vio_tail) {
-		xdrs->x_data = future;
+	/* A TCP fragment can leave the next XDR unit unaligned. */
+	if (data <= tail && count <= tail - data &&
+	    data % BYTES_PER_XDR_UNIT == 0) {
+		int32_t *buf = (int32_t *)xdrs->x_data;
+		xdrs->x_data += count;
 		return (buf);
 	}
 	return (NULL);
@@ -464,9 +466,7 @@ xdr_inline_encode(XDR *xdrs, size_t count)
  * Intermediate speed, avoids function calls in most cases, at the expense of
  * checking the remaining space available for each item.
  *
- * Caveat emptor: these use single memory cycles to get the
- * data from the underlying buffer, and will fail to operate
- * properly where the data is not aligned.
+ * Encoding requires aligned data in the underlying buffer.
  *
  * if (!FUNCTION(xdrs, &variable)) {
  *  print(warning);
@@ -480,11 +480,14 @@ xdr_inline_encode(XDR *xdrs, size_t count)
 static inline bool
 xdr_getuint32(XDR *xdrs, uint32_t *ip)
 {
-	uint8_t *future = xdrs->x_data + sizeof(uint32_t);
+	uintptr_t data = (uintptr_t)xdrs->x_data;
+	uintptr_t tail = (uintptr_t)xdrs->x_v.vio_tail;
+	uint32_t unit;
 
-	if (future <= xdrs->x_v.vio_tail) {
-		*ip = ntohl(*((uint32_t *) (xdrs->x_data)));
-		xdrs->x_data = future;
+	if (data <= tail && sizeof(unit) <= tail - data) {
+		memcpy(&unit, xdrs->x_data, sizeof(unit));
+		*ip = ntohl(unit);
+		xdrs->x_data += sizeof(unit);
 		return (true);
 	}
 	return (*xdrs->x_ops->x_getunit)(xdrs, ip);

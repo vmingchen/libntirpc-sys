@@ -185,3 +185,13 @@ seconds so lock regressions fail instead of hanging CI.
   same code receives stream RPC calls and replies. Both record-limit
   controls require positive values. `tests/native_tcp_teardown.c` checks
   the default, single and cumulative boundaries, and listener configuration.
+
+## XDR units split across TCP record fragments
+
+- [#441](https://github.com/nfs-ganesha/ntirpc/pull/441), backported from
+  `bac0ce8502a4f557b72ee3e8c4d22488e82ff7ed`: assemble a four-byte XDR
+  unit across receive buffers. The backport uses aligned storage for the
+  assembled unit and handles an unaligned offset in the next scalar decode.
+  The bulk inline decoder falls back to scalar reads from an unaligned
+  offset. `tests/native_xdr.c` covers each split offset, a unit spanning
+  four fragments, a boundary between units, and a truncated unit.

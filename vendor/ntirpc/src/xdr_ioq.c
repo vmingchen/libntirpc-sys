@@ -882,29 +882,39 @@ xdr_ioq_uv_append(struct xdr_ioq *xioq, u_int ioq_flags)
 static bool
 xdr_ioq_getunit(XDR *xdrs, uint32_t *p)
 {
-	struct xdr_ioq_uv *uv;
-	uint8_t *future = xdrs->x_data + sizeof(uint32_t);
+	struct xdr_ioq *xioq = XIOQ(xdrs);
+	uint32_t unit;
+	unsigned char *bytes = (unsigned char *)&unit;
+	size_t have = 0;
 
-	while (future > xdrs->x_v.vio_tail) {
-		if (unlikely(xdrs->x_data != xdrs->x_v.vio_tail)) {
-			/* FIXME: insufficient data or unaligned? stop! */
-			__warnx(TIRPC_DEBUG_FLAG_ERROR,
-				"%s() x_data != x_v.vio_tail\n",
-				__func__);
-			return (false);
+	if (xdrs->x_data > xdrs->x_v.vio_tail)
+		return (false);
+
+	/* TCP record fragments can end inside a four-byte XDR unit. */
+	for (;;) {
+		size_t take = (uintptr_t)xdrs->x_v.vio_tail
+			      - (uintptr_t)xdrs->x_data;
+
+		if (take > sizeof(unit) - have)
+			take = sizeof(unit) - have;
+		if (take) {
+			memcpy(bytes + have, xdrs->x_data, take);
+			xdrs->x_data += take;
+			have += take;
 		}
+		if (have == sizeof(unit))
+			break;
 
-		uv = xdr_ioq_uv_advance(XIOQ(xdrs));
+		size_t plength = xioq->ioq_uv.plength;
+		struct xdr_ioq_uv *uv = xdr_ioq_uv_advance(xioq);
 		if (!uv) {
+			xioq->ioq_uv.plength = plength;
 			return (false);
 		}
-		xdr_ioq_uv_update(XIOQ(xdrs), uv);
-		/* fill pointer has changed */
-		future = xdrs->x_data + sizeof(uint32_t);
+		xdr_ioq_uv_update(xioq, uv);
 	}
 
-	*p = (uint32_t)ntohl(*((uint32_t *) (xdrs->x_data)));
-	xdrs->x_data = future;
+	*p = ntohl(unit);
 	return (true);
 }
 

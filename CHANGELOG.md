@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Backport ntirpc PR #441 so XDR decoding can read a four-byte value across
+  TCP record fragments and continue from an unaligned fragment offset.
+
 ## 0.3.7
 
 - Backport ntirpc PR #431 and enforce a cumulative receive limit before
