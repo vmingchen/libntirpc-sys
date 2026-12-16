@@ -195,3 +195,26 @@ seconds so lock regressions fail instead of hanging CI.
   The bulk inline decoder falls back to scalar reads from an unaligned
   offset. `tests/native_xdr.c` covers each split offset, a unit spanning
   four fragments, a boundary between units, and a truncated unit.
+
+## UDP addresses and RPC list decoding
+
+- [#439](https://github.com/nfs-ganesha/ntirpc/pull/439), selected UDP changes
+  from `27e74bab5991538c2937ff9e275e1bafa37c02c0`. Keep `struct netbuf` and
+  the current transport layout. Use the listener's port and the destination
+  in the packet info to populate the request's local socket address. Match
+  IPv6 control messages at the IPv6 level and retain the interface index for
+  link-local addresses. Replies use the received peer address length and omit
+  packet info if it was unavailable or truncated. On dual-stack sockets,
+  prefer IPv4 packet info for its unicast reply source regardless of message
+  order. For IPv6 multicast or a mapped destination with only IPv6 packet
+  info, retain the interface and let the kernel select the source address.
+  `tests/native_udp_address.c` covers these cases with simulated syscalls.
+
+- [#440](https://github.com/nfs-ganesha/ntirpc/pull/440), list limits from
+  `03abac6175b019c393bc459db07f98582874555e`. Reject a node beyond 1,048,576
+  before allocating it in the portmapper, rpcbind map, and rpcbind entry
+  decoders. Keep the existing `xdr_reference` and `xdr_pointer` signatures.
+  Encoding and freeing remain unrestricted. Save the next portmapper node
+  before freeing the current one and discard partial `rpcb_getmaps` results
+  on failure. `tests/native_rpc_lists.c` uses a reduced limit to exercise all
+  three decoders and cleanup paths.

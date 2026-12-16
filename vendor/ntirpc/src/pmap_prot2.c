@@ -39,6 +39,7 @@
 #include <rpc/types.h>
 #include <rpc/xdr_inline.h>
 #include <rpc/pmap_prot.h>
+#include "rpc_com.h"
 
 /*
  * What is going on with linked lists? (!)
@@ -87,7 +88,8 @@ xdr_pmaplist(XDR *xdrs, struct pmaplist **rp)
 	 * xdr_bool when the direction is XDR_DECODE.
 	 */
 	int freeing;
-	struct pmaplist **next = NULL;	/* pacify gcc */
+	struct pmaplist *next = NULL;
+	u_int count = 0;
 	bool_t more_elements = false;	/* yes, bool_t */
 
 	assert(xdrs != NULL);
@@ -107,12 +109,17 @@ xdr_pmaplist(XDR *xdrs, struct pmaplist **rp)
 		 * before we free the current object ...
 		 */
 		if (freeing)
-			next = &((*rp)->pml_next);
+			next = (*rp)->pml_next;
+		else if (xdrs->x_op == XDR_DECODE && ++count > RPC_MAX_LIST_ENTRIES)
+			return (false);
 		if (!xdr_reference(xdrs, (void **) rp,
 				   (u_int) sizeof(struct pmaplist),
 				   (xdrproc_t) xdr_pmap))
 			return (false);
-		rp = (freeing) ? next : &((*rp)->pml_next);
+		if (freeing)
+			*rp = next;
+		else
+			rp = &((*rp)->pml_next);
 	}
 }
 

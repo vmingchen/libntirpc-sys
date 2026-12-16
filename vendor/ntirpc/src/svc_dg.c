@@ -78,7 +78,7 @@ static void svc_dg_rendezvous_ops(SVCXPRT *);
 static void svc_dg_override_ops(SVCXPRT *, SVCXPRT *);
 
 static void svc_dg_enable_pktinfo(int, const struct __rpc_sockinfo *);
-static int svc_dg_store_pktinfo(struct msghdr *, SVCXPRT *);
+static bool svc_dg_store_pktinfo(struct msghdr *, SVCXPRT *, in_port_t);
 
 /*
  * Usage:
@@ -306,7 +306,8 @@ again:
 
 	/* Check whether there's an IP_PKTINFO or IP6_PKTINFO control message.
 	 * If yes, preserve it for svc_dg_reply; otherwise just zap any cmsgs */
-	if (!svc_dg_store_pktinfo(mesgp, newxprt)) {
+	if (!svc_dg_store_pktinfo(mesgp, newxprt,
+				  htons(__rpc_address_port(&xprt->xp_local)))) {
 		mesgp->msg_control = NULL;
 		mesgp->msg_controllen = 0;
 		newxprt->xp_local.nb.len = 0;
@@ -412,7 +413,6 @@ svc_dg_reply(struct svc_req *req)
 	struct cmsghdr* cmsg;
 	struct iovec iov;
 	size_t slen;
-        char msg_control[sizeof(struct cmsghdr) + sizeof(struct in6_pktinfo)] = {0};
 
 	if (!xprt->xp_remote.nb.len) {
 		__warnx(TIRPC_DEBUG_FLAG_WARN,
@@ -444,28 +444,46 @@ svc_dg_reply(struct svc_req *req)
 	msg->msg_iov = &iov;
 	msg->msg_iovlen = 1;
 	msg->msg_name = (struct sockaddr *)&xprt->xp_remote.ss;
-	msg->msg_namelen = sizeof(struct sockaddr_storage);
-	msg->msg_control = msg_control;
-	msg->msg_controllen = sizeof(msg_control);
+	msg->msg_namelen = xprt->xp_remote.nb.len;
 	msg->msg_flags = 0;
 
-	cmsg = CMSG_FIRSTHDR(msg);
-	cmsg->cmsg_level = (xprt->xp_local.ss.ss_family == AF_INET)
-		? IPPROTO_IP : IPPROTO_IPV6; /* a.k.a. SOL_IP and SOL_IPV6 */
-	cmsg->cmsg_type = (xprt->xp_local.ss.ss_family == AF_INET)
-		? IP_PKTINFO : IPV6_PKTINFO;
-	if (xprt->xp_local.ss.ss_family == AF_INET)
-		*(struct in_pktinfo*)CMSG_DATA(cmsg) =
-			*(struct in_pktinfo*) &xprt->xp_pktinfo;
-	else
-		*(struct in6_pktinfo*)CMSG_DATA(cmsg) =
-			*(struct in6_pktinfo*) &xprt->xp_pktinfo;
-	cmsg->cmsg_len = (xprt->xp_local.ss.ss_family == AF_INET)
-		? CMSG_LEN(sizeof(struct in_pktinfo))
-		: CMSG_LEN(sizeof(struct in6_pktinfo));
-	msg->msg_controllen = (xprt->xp_local.ss.ss_family == AF_INET)
-		? CMSG_SPACE(sizeof(struct in_pktinfo))
-		: CMSG_SPACE(sizeof(struct in6_pktinfo));
+	/* Reuse the receive buffer for just the saved packet info, if any. */
+	if (xprt->xp_local.nb.len) {
+		bool mapped = xprt->xp_local.ss.ss_family == AF_INET6 &&
+			      IN6_IS_ADDR_V4MAPPED(&xprt->xp_pktinfo.in6.ipi6_addr);
+		bool ipv4 = mapped || xprt->xp_local.ss.ss_family == AF_INET;
+		size_t size = ipv4 ? sizeof(struct in_pktinfo)
+				   : sizeof(struct in6_pktinfo);
+
+		msg->msg_control = su->su_cmsg;
+		msg->msg_controllen = CMSG_SPACE(size);
+		memset(msg->msg_control, 0, msg->msg_controllen);
+		cmsg = CMSG_FIRSTHDR(msg);
+		cmsg->cmsg_level = ipv4 ? IPPROTO_IP : IPPROTO_IPV6;
+		cmsg->cmsg_type = ipv4 ? IP_PKTINFO : IPV6_PKTINFO;
+		cmsg->cmsg_len = CMSG_LEN(size);
+		if (mapped) {
+			/* No IP_PKTINFO was received. Keep the interface and
+			 * let IPv4 choose a source even for broadcast requests. */
+			struct in_pktinfo info = {
+				.ipi_ifindex = xprt->xp_pktinfo.in6.ipi6_ifindex,
+			};
+
+			memcpy(CMSG_DATA(cmsg), &info, sizeof(info));
+		} else if (ipv4) {
+			memcpy(CMSG_DATA(cmsg), &xprt->xp_pktinfo.in, size);
+		} else {
+			struct in6_pktinfo info = xprt->xp_pktinfo.in6;
+
+			/* A multicast destination cannot be the reply source. */
+			if (IN6_IS_ADDR_MULTICAST(&info.ipi6_addr))
+				info.ipi6_addr = in6addr_any;
+			memcpy(CMSG_DATA(cmsg), &info, size);
+		}
+	} else {
+		msg->msg_control = NULL;
+		msg->msg_controllen = 0;
+	}
 
 	if (sendmsg(xprt->xp_fd, msg, 0) != (ssize_t) slen) {
 		__warnx(TIRPC_DEBUG_FLAG_ERROR,
@@ -675,69 +693,54 @@ svc_dg_enable_pktinfo(int fd, const struct __rpc_sockinfo *si)
 	}
 }
 
-static int
-svc_dg_store_in_pktinfo(struct cmsghdr *cmsg, SVCXPRT *xprt)
-{
-	if (cmsg->cmsg_level == SOL_IP &&
-	    cmsg->cmsg_type == IP_PKTINFO &&
-	    cmsg->cmsg_len >= CMSG_LEN(sizeof(struct in_pktinfo))) {
-		xprt->xp_pktinfo.in = *(struct in_pktinfo *) CMSG_DATA(cmsg);
-		xprt->xp_local.ss.ss_family = AF_INET;
-		xprt->xp_local.nb.buf = &xprt->xp_pktinfo;
-		xprt->xp_local.nb.len = sizeof(struct sockaddr_in);
-		return 1;
-	}
-	return 0;
-}
-
-static int
-svc_dg_store_in6_pktinfo(struct cmsghdr *cmsg, SVCXPRT *xprt)
-{
-	if (cmsg->cmsg_level == SOL_IPV6 &&
-	    cmsg->cmsg_type == IPV6_PKTINFO &&
-	    cmsg->cmsg_len >= CMSG_LEN(sizeof(struct in6_pktinfo))) {
-
-		xprt->xp_pktinfo.in6 = *(struct in6_pktinfo *) CMSG_DATA(cmsg);
-		xprt->xp_local.ss.ss_family = AF_INET6;
-		xprt->xp_local.nb.buf = &xprt->xp_pktinfo;
-		xprt->xp_local.nb.len = sizeof(struct sockaddr_in6);
-		return 1;
-	}
-	return 0;
-}
-
 /*
- * When given a control message received from the socket
- * layer, check whether it contains valid PKTINFO data.
- * If so, store the data in the request.
+ * Keep packet metadata for sendmsg separate from the socket address
+ * exposed to the application. The port comes from the listening socket.
  */
-static int
-svc_dg_store_pktinfo(struct msghdr *msg, SVCXPRT *xprt)
+static bool
+svc_dg_store_pktinfo(struct msghdr *msg, SVCXPRT *xprt, in_port_t port)
 {
 	struct cmsghdr *cmsg;
+	struct cmsghdr *v6 = NULL;
 
-	if (!msg->msg_name)
-		return 0;
-
-	if (msg->msg_flags & MSG_CTRUNC)
-		return 0;
+	if (!msg->msg_name || (msg->msg_flags & MSG_CTRUNC))
+		return false;
 
 	for (cmsg = CMSG_FIRSTHDR(msg); cmsg != NULL;
 	     cmsg = CMSG_NXTHDR(msg, cmsg)) {
+		if (cmsg->cmsg_level == IPPROTO_IP &&
+		    cmsg->cmsg_type == IP_PKTINFO &&
+		    cmsg->cmsg_len >= CMSG_LEN(sizeof(struct in_pktinfo))) {
+			struct sockaddr_in *addr = xprt->xp_local.nb.buf;
+			struct in_pktinfo *info = &xprt->xp_pktinfo.in;
 
-		if (cmsg->cmsg_level == IPPROTO_IP) {
-			if (cmsg->cmsg_type == IP_PKTINFO) {
-				if (svc_dg_store_in_pktinfo(cmsg, xprt))
-					return 1;
-			}
-
-			if (cmsg->cmsg_type == IPV6_PKTINFO) {
-				if (svc_dg_store_in6_pktinfo(cmsg, xprt))
-					return 1;
-			}
+			memcpy(info, CMSG_DATA(cmsg), sizeof(*info));
+			addr->sin_family = AF_INET;
+			addr->sin_port = port;
+			addr->sin_addr = info->ipi_addr;
+			xprt->xp_local.nb.len = sizeof(*addr);
+			return true;
 		}
-		
+		/* Dual-stack sockets can deliver IPV6_PKTINFO first. Prefer
+		 * IP_PKTINFO when present for its unicast ipi_spec_dst. */
+		if (cmsg->cmsg_level == IPPROTO_IPV6 &&
+		    cmsg->cmsg_type == IPV6_PKTINFO &&
+		    cmsg->cmsg_len >= CMSG_LEN(sizeof(struct in6_pktinfo)))
+			v6 = cmsg;
+	}
+	if (v6) {
+		struct sockaddr_in6 *addr = xprt->xp_local.nb.buf;
+		struct in6_pktinfo *info = &xprt->xp_pktinfo.in6;
+
+		memcpy(info, CMSG_DATA(v6), sizeof(*info));
+		addr->sin6_family = AF_INET6;
+		addr->sin6_port = port;
+		addr->sin6_addr = info->ipi6_addr;
+		if (IN6_IS_ADDR_LINKLOCAL(&addr->sin6_addr))
+			addr->sin6_scope_id = info->ipi6_ifindex;
+		xprt->xp_local.nb.len = sizeof(*addr);
+		return true;
 	}
 
-	return 0;
+	return false;
 }

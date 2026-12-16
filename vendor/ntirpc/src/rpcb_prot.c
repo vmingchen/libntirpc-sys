@@ -42,6 +42,7 @@
 #include <rpc/types.h>
 #include <rpc/xdr_inline.h>
 #include <rpc/rpcb_prot.h>
+#include "rpc_com.h"
 
 bool
 xdr_rpcb(XDR *xdrs, RPCB *objp)
@@ -94,6 +95,7 @@ xdr_rpcblist_ptr(XDR *xdrs, rpcblist_ptr *rp)
 	int freeing = (xdrs->x_op == XDR_FREE);
 	rpcblist_ptr next;
 	rpcblist_ptr next_copy;
+	u_int count = 0;
 
 	next = NULL;
 	for (;;) {
@@ -111,6 +113,8 @@ xdr_rpcblist_ptr(XDR *xdrs, rpcblist_ptr *rp)
 		 */
 		if (freeing)
 			next = (*rp)->rpcb_next;
+		else if (xdrs->x_op == XDR_DECODE && ++count > RPC_MAX_LIST_ENTRIES)
+			return (false);
 		if (!xdr_reference(xdrs, (void *) rp,
 				   (u_int) sizeof(rpcblist),
 				   (xdrproc_t) xdr_rpcb)) {
@@ -171,6 +175,7 @@ xdr_rpcb_entry_list_ptr(XDR *xdrs, rpcb_entry_list_ptr *rp)
 	int freeing = (xdrs->x_op == XDR_FREE);
 	rpcb_entry_list_ptr next;
 	rpcb_entry_list_ptr next_copy;
+	u_int count = 0;
 
 	next = NULL;
 	for (;;) {
@@ -188,6 +193,8 @@ xdr_rpcb_entry_list_ptr(XDR *xdrs, rpcb_entry_list_ptr *rp)
 		 */
 		if (freeing)
 			next = (*rp)->rpcb_entry_next;
+		else if (xdrs->x_op == XDR_DECODE && ++count > RPC_MAX_LIST_ENTRIES)
+			return (false);
 		if (!xdr_reference(xdrs, (void *) rp,
 				   (u_int) sizeof(rpcb_entry_list),
 				   (xdrproc_t) xdr_rpcb_entry)) {

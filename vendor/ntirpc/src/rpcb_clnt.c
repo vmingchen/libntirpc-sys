@@ -973,6 +973,9 @@ rpcb_getmaps(const struct netconfig *nconf, const char *host)
 	}
 
  error:
+	/* A failed DUMP decode can leave a prefix of the map list. */
+	if (head)
+		xdr_rpcblist_ptr(&xdr_free_null_stream, &head);
 	t = rpc_sperror(&cc->cc_error, __func__);
 	__warnx(TIRPC_DEBUG_FLAG_ERROR, "%s", t);
 	free_sperror(t);

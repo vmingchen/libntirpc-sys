@@ -52,6 +52,8 @@
  */
 #define RPC_MAXDATASIZE 9000
 #define RPC_MAXADDRSIZE 1024
+/* Maximum number of nodes decoded per portmapper or rpcbind list. */
+#define RPC_MAX_LIST_ENTRIES (1024U * 1024U)
 
 #ifndef __RPC_GETXID
 #ifdef __RPC_GETXID_LEGACY
