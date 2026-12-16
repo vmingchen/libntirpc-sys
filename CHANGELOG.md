@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.9
+
+- Report the UDP destination address and listener port through the existing
+  local address accessors. Handle IPv6 packet information and use the peer's
+  actual address length for replies. Preserve the destination for callers
+  while selecting a unicast reply source for IPv6 multicast and IPv4
+  broadcast requests on dual-stack sockets.
+- Limit portmapper and rpcbind list decoding to 1,048,576 entries per list.
+  Free partial map results on failure and fix portmapper list cleanup.
+
 ## 0.3.8
 
 - Backport ntirpc PR #441 so XDR decoding can read a four-byte value across
